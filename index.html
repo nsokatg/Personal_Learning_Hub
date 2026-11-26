@@ -6,6 +6,7 @@
     <title>Personal Learning Hub</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
+        /* 落ち着いた洗練された配色（スレート＆インディゴ・トーン） */
         :root {
             --hub-bg: #0f172a;
             --hub-card: #1e293b;
@@ -82,7 +83,7 @@
                 <button onclick="closeApiKeyModal()" class="text-slate-400 hover:text-slate-600 text-sm">✕</button>
             </div>
             <p class="text-xs text-slate-600 leading-relaxed">
-                深掘りノートからナレッジストアへ連携する際、本文から分野（カテゴリ）を判定するために使用します。キーはこのブラウザの localStorage にのみ保存されます。
+                深掘りノートからナレッジストアへ連携する際、本文から分野（シリーズ・カテゴリー名）を判定するために使用します。キーはこのブラウザの localStorage にのみ保存されます。
             </p>
             <input id="gemini-api-key-input" type="password" placeholder="AIzaSy..." class="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-500">
             <div class="flex justify-end gap-2">
@@ -285,52 +286,50 @@
             const categories = new Set([
                 'IT・テクノロジー',
                 'ビジネス・経営',
+                '社会科学',
                 '歴史・教養',
                 '科学・自然',
                 '生活・健康',
                 '未分類'
             ]);
-            const seriesSet = new Set(['Personal Deep-Dive']);
 
             store.items.forEach(item => {
                 if (item.category) categories.add(String(item.category).trim());
-                if (item.seriesName) seriesSet.add(String(item.seriesName).trim());
+                if (item.seriesName && item.seriesName !== 'Personal Deep-Dive') {
+                    categories.add(String(item.seriesName).trim());
+                }
             });
 
-            return {
-                categories: Array.from(categories),
-                seriesList: Array.from(seriesSet)
-            };
+            return Array.from(categories);
         }
 
-        async function classifyWithGemini(title, noteText, candidates, fallbackCategory) {
+        async function classifyWithGemini(title, noteText, categoryCandidates, fallbackCategory) {
             const apiKey = (localStorage.getItem(STORAGE_KEY_API) || '').trim();
             const safeFallback = fallbackCategory || '未分類';
 
             if (!apiKey) {
                 return {
                     category: safeFallback,
-                    seriesName: 'Personal Deep-Dive',
                     source: 'fallback-no-key'
                 };
             }
 
             const systemPrompt = [
                 'あなたは学習ノート整理アシスタントです。',
-                '与えられた学習ノートのタイトルと本文から、最も適切な「分野（category）」と「シリーズ名（seriesName）」を判定してください。',
+                '与えられた学習ノートのタイトルと本文から、最も適切な「分野（シリーズ・カテゴリー名）」を1つ判定してください。',
                 '必ず次のJSON形式のみを出力し、Markdownのコードブロックや余計な文章は含めないでください。',
-                '{"category":"分野名","seriesName":"シリーズ名"}'
+                '{"category":"分野名"}'
             ].join('\n');
 
             const userPrompt = [
-                `既存カテゴリ候補: ${candidates.categories.join(' / ')}`,
-                `既存シリーズ候補: ${candidates.seriesList.join(' / ')}`,
+                `既存分野候補: ${categoryCandidates.join(' / ')}`,
+                fallbackCategory ? `参考分野（起点テーマの分類）: ${fallbackCategory}` : '',
                 'ルール:',
-                '- category は既存カテゴリ候補に合うものがあればそれを優先し、なければ短い日本語の分野名を1つ出力する（表記ゆれを避ける）。',
-                '- seriesName は既存シリーズ候補から選ぶか、文脈に合う短いシリーズ名を出力する。',
+                '- 既存分野候補や参考分野の粒度・表記に合わせて短い日本語の分野名を1つ出力する（表記ゆれを避ける）。',
+                '- 「Personal Deep-Dive」のような汎用ラベルは使わず、学問・実務上の分野名を出力する。',
                 `タイトル: ${title}`,
                 `本文抜粋:\n${noteText.slice(0, 2000)}`
-            ].join('\n');
+            ].filter(Boolean).join('\n');
 
             const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
@@ -361,11 +360,9 @@
             const parsed = JSON.parse(jsonText);
 
             const resolvedCategory = String(parsed.category || '').trim() || safeFallback;
-            const resolvedSeries = String(parsed.seriesName || '').trim() || 'Personal Deep-Dive';
 
             return {
                 category: resolvedCategory,
-                seriesName: resolvedSeries,
                 source: 'gemini-ai'
             };
         }
@@ -407,23 +404,25 @@
                     console.warn('AI判定に失敗したためフォールバックを適用します:', aiErr);
                     aiResult = {
                         category: fallbackCategory,
-                        seriesName: 'Personal Deep-Dive',
                         source: 'fallback-error'
                     };
                 }
+
+                // ナレッジストアの「シリーズ・カテゴリー名」バッジ（seriesName）に分野を反映
+                const resolvedField = aiResult.category || fallbackCategory || '未分類';
 
                 const newItem = {
                     id: "item_" + Date.now(),
                     title: title,
                     createdAt: new Date().toISOString().split('T')[0],
-                    seriesName: aiResult.seriesName,
-                    category: aiResult.category,
+                    seriesName: resolvedField,
+                    category: resolvedField,
                     prevId: null,
                     nextId: null,
                     rawInput: noteText,
                     digest: {
-                        summary: [`深掘りノートからの連携（分野: ${aiResult.category}）`],
-                        keywords: [aiResult.category],
+                        summary: ["深掘りノートから保存"],
+                        keywords: [],
                         rawItems: [{ label: "生成ノート全文", content: noteText }],
                         flashcards: []
                     }
@@ -433,7 +432,7 @@
                 saveStoreAndRefreshDigest(store, newItem.id);
 
                 const modeLabel = aiResult.source === 'gemini-ai' ? 'AI判定' : 'フォールバック';
-                alert(`「${title}」をナレッジストアに保存しました！\n分野: ${aiResult.category}（${modeLabel}）\nシリーズ: ${aiResult.seriesName}`);
+                alert(`「${title}」を分野「${resolvedField}」としてナレッジストアに保存しました！（${modeLabel}）`);
                 switchPortalTab('digest');
             } catch (e) {
                 console.error(e);
@@ -470,14 +469,14 @@
                     id: "item_" + Date.now(),
                     title: title,
                     createdAt: new Date().toISOString().split('T')[0],
-                    seriesName: `CloseupToday (${category})`,
+                    seriesName: category,
                     category: category,
                     prevId: null,
                     nextId: null,
                     rawInput: overview,
                     digest: {
                         summary: [overview.substring(0, 100) + (overview.length > 100 ? "..." : "")],
-                        keywords: [category],
+                        keywords: [],
                         rawItems: [{ label: "概要", content: overview }],
                         flashcards: []
                     }
